@@ -218,20 +218,28 @@ class BluetoothConfigFlow(ConfigFlow, domain=DOMAIN):
         source = user_input[CONF_SOURCE]
         await self.async_set_unique_id(source)
         source_config_entry_id = user_input[CONF_SOURCE_CONFIG_ENTRY_ID]
+        source_device_id = user_input[CONF_SOURCE_DEVICE_ID]
         data = {
             CONF_SOURCE: source,
             CONF_SOURCE_MODEL: user_input[CONF_SOURCE_MODEL],
             CONF_SOURCE_DOMAIN: user_input[CONF_SOURCE_DOMAIN],
             CONF_SOURCE_CONFIG_ENTRY_ID: source_config_entry_id,
-            CONF_SOURCE_DEVICE_ID: user_input[CONF_SOURCE_DEVICE_ID],
+            CONF_SOURCE_DEVICE_ID: source_device_id,
         }
         self._abort_if_unique_id_configured(updates=data)
         for entry in self._async_current_entries(include_ignore=False):
             # If the mac address needs to be corrected, migrate
-            # the config entry to the new mac address
+            # the config entry to the new mac address. One source config
+            # entry can provide several scanners, each on its own device.
+            entry_source_device_id = entry.data.get(CONF_SOURCE_DEVICE_ID)
             if (
                 entry.data.get(CONF_SOURCE_CONFIG_ENTRY_ID) == source_config_entry_id
                 and entry.unique_id != source
+                and (
+                    entry_source_device_id is None
+                    or source_device_id is None
+                    or entry_source_device_id == source_device_id
+                )
             ):
                 self.hass.config_entries.async_update_entry(
                     entry, unique_id=source, data={**entry.data, **data}

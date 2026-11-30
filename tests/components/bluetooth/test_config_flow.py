@@ -776,14 +776,29 @@ async def test_async_step_integration_discovery_remote_adapter_child_source(
 
 
 @pytest.mark.usefixtures("enable_bluetooth")
+@pytest.mark.parametrize(
+    ("stored_has_device", "new_has_device"),
+    [
+        pytest.param(False, False, id="no_device_ids"),
+        pytest.param(True, True, id="same_device"),
+        pytest.param(False, True, id="stored_without_device"),
+        pytest.param(True, False, id="new_without_device"),
+    ],
+)
 async def test_async_step_integration_discovery_remote_adapter_mac_fix(
     hass: HomeAssistant,
     device_registry: dr.DeviceRegistry,
     area_registry: ar.AreaRegistry,
+    stored_has_device: bool,
+    new_has_device: bool,
 ) -> None:
     """Test remote adapter corrects mac address via integration discovery."""
     entry = MockConfigEntry(domain="test")
     entry.add_to_hass(hass)
+    device_entry = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={("test", "BB:BB:BB:BB:BB:BB")},
+    )
     bluetooth_entry = MockConfigEntry(
         domain=DOMAIN,
         data={
@@ -791,7 +806,7 @@ async def test_async_step_integration_discovery_remote_adapter_mac_fix(
             CONF_SOURCE_DOMAIN: "test",
             CONF_SOURCE_MODEL: "test",
             CONF_SOURCE_CONFIG_ENTRY_ID: entry.entry_id,
-            CONF_SOURCE_DEVICE_ID: None,
+            CONF_SOURCE_DEVICE_ID: device_entry.id if stored_has_device else None,
         },
     )
     bluetooth_entry.add_to_hass(hass)
@@ -803,10 +818,68 @@ async def test_async_step_integration_discovery_remote_adapter_mac_fix(
             CONF_SOURCE_DOMAIN: "test",
             CONF_SOURCE_MODEL: "test",
             CONF_SOURCE_CONFIG_ENTRY_ID: entry.entry_id,
-            CONF_SOURCE_DEVICE_ID: None,
+            CONF_SOURCE_DEVICE_ID: device_entry.id if new_has_device else None,
         },
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
     assert bluetooth_entry.unique_id == "AA:AA:AA:AA:AA:AA"
     assert bluetooth_entry.data[CONF_SOURCE] == "AA:AA:AA:AA:AA:AA"
+
+
+@pytest.mark.usefixtures("enable_bluetooth")
+async def test_async_step_integration_discovery_multiple_remote_adapters(
+    hass: HomeAssistant,
+    device_registry: dr.DeviceRegistry,
+) -> None:
+    """Test one config entry providing scanners on different devices."""
+    entry = MockConfigEntry(domain="test")
+    entry.add_to_hass(hass)
+    first_device = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={("test", "first")},
+    )
+    second_device = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={("test", "second")},
+    )
+    first_bluetooth_entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="AA:BB:CC:DD:EE:FF",
+        data={
+            CONF_SOURCE: "AA:BB:CC:DD:EE:FF",
+            CONF_SOURCE_DOMAIN: "test",
+            CONF_SOURCE_MODEL: "test",
+            CONF_SOURCE_CONFIG_ENTRY_ID: entry.entry_id,
+            CONF_SOURCE_DEVICE_ID: first_device.id,
+        },
+    )
+    first_bluetooth_entry.add_to_hass(hass)
+    connector = (
+        HaBluetoothConnector(MockBleakClient, "mock_bleak_client", lambda: False),
+    )
+    scanner = FakeRemoteScanner("AA:AA:AA:AA:AA:AA", "second", connector, True)
+    cancel_scanner = _get_manager().async_register_scanner(scanner)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_INTEGRATION_DISCOVERY},
+        data={
+            CONF_SOURCE: scanner.source,
+            CONF_SOURCE_DOMAIN: "test",
+            CONF_SOURCE_MODEL: "test",
+            CONF_SOURCE_CONFIG_ENTRY_ID: entry.entry_id,
+            CONF_SOURCE_DEVICE_ID: second_device.id,
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == "AA:AA:AA:AA:AA:AA"
+    assert result["data"][CONF_SOURCE_DEVICE_ID] == second_device.id
+    assert first_bluetooth_entry.unique_id == "AA:BB:CC:DD:EE:FF"
+    assert first_bluetooth_entry.data[CONF_SOURCE_DEVICE_ID] == first_device.id
+    await hass.async_block_till_done()
+
+    await hass.config_entries.async_unload(result["result"].entry_id)
+    await hass.async_block_till_done()
+    cancel_scanner()
+    await hass.async_block_till_done()
